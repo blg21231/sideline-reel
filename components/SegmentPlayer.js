@@ -17,6 +17,7 @@ export default function SegmentPlayer({ src, segments, playRequest, showTimeline
   const videoRef = useRef(null);
   const [current, setCurrent] = useState(-1);
   const [playing, setPlaying] = useState(false);
+  const [ready, setReady] = useState(false);
   const [duration, setDuration] = useState(0);
   const modeRef = useRef("idle"); // idle | reel | single | clip
   const singleRef = useRef(-1);
@@ -68,6 +69,7 @@ export default function SegmentPlayer({ src, segments, playRequest, showTimeline
   const playReel = () => {
     modeRef.current = "reel";
     setPlaying(true);
+    setReady(true); // the native player shows its own buffering state from here
     if (activeSrcRef.current !== srcRef.current) {
       pendingRef.current = { mode: "reel", idx: 0 };
       loadSrc(srcRef.current);
@@ -79,6 +81,7 @@ export default function SegmentPlayer({ src, segments, playRequest, showTimeline
     if (!seg) return;
     singleRef.current = idx;
     setPlaying(true);
+    setReady(true);
     if (seg.clipUrl) {
       modeRef.current = "clip";
       pendingRef.current = { mode: "clip", idx };
@@ -98,7 +101,7 @@ export default function SegmentPlayer({ src, segments, playRequest, showTimeline
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playRequest?.nonce]);
 
-  useEffect(() => { loadSrc(src); }, [src]);
+  useEffect(() => { setReady(false); loadSrc(src); }, [src]);
 
   useEffect(() => {
     const v = videoRef.current;
@@ -120,16 +123,20 @@ export default function SegmentPlayer({ src, segments, playRequest, showTimeline
       }
     };
     const onMeta = () => { if (activeSrcRef.current === srcRef.current) setDuration(v.duration || 0); };
-    const onCanPlay = () => runPending();
+    const onCanPlay = () => { setReady(true); runPending(); };
+    const onData = () => setReady(true);
     const onEnded = () => { setPlaying(false); modeRef.current = "idle"; };
+    if (v.readyState >= 2) setReady(true);
     v.addEventListener("timeupdate", onTime);
     v.addEventListener("loadedmetadata", onMeta);
     v.addEventListener("canplay", onCanPlay);
+    v.addEventListener("loadeddata", onData);
     v.addEventListener("ended", onEnded);
     return () => {
       v.removeEventListener("timeupdate", onTime);
       v.removeEventListener("loadedmetadata", onMeta);
       v.removeEventListener("canplay", onCanPlay);
+      v.removeEventListener("loadeddata", onData);
       v.removeEventListener("ended", onEnded);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -141,6 +148,9 @@ export default function SegmentPlayer({ src, segments, playRequest, showTimeline
     <div>
       <div className="playerShell">
         <video ref={videoRef} controls className="player" playsInline preload="metadata" />
+        {!ready && (
+          <div className="playerLoading" aria-hidden="true">▶</div>
+        )}
       </div>
       {showTimeline && (
         <div className="timeline" aria-label="Detected moments on the game timeline">

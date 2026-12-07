@@ -143,7 +143,7 @@ a.card:hover, .card.hoverable:hover { border-color: rgba(184, 230, 46, 0.55); tr
 .badge.live { background: rgba(184, 230, 46, 0.13); border-color: rgba(184, 230, 46, 0.45); color: var(--volt-bright); }
 
 /* ---------- player & moments timeline ---------- */
-.playerShell { background: #000; border-radius: var(--radius-lg); overflow: hidden; border: 1px solid var(--line-soft); box-shadow: var(--shadow); }
+.playerShell { position: relative; background: #000; border-radius: var(--radius-lg); overflow: hidden; border: 1px solid var(--line-soft); box-shadow: var(--shadow); }
 .player { width: 100%; display: block; background: #000; aspect-ratio: 16/9; }
 .timeline { position: relative; height: 34px; margin-top: 12px; }
 .timeline .track { position: absolute; left: 0; right: 0; top: 15px; height: 5px; border-radius: 3px; background: var(--ink-700); }
@@ -164,6 +164,29 @@ a.card:hover, .card.hoverable:hover { border-color: rgba(184, 230, 46, 0.55); tr
 .seg .conf { color: var(--volt-bright); font-weight: 700; }
 .progress { height: 9px; background: var(--ink-700); border-radius: 6px; overflow: hidden; }
 .progress > div { height: 100%; background: linear-gradient(90deg, var(--volt-dark), var(--volt)); transition: width 0.2s; }
+
+/* ---------- loading skeletons & player warm-up ---------- */
+@keyframes skelShimmer {
+  0% { background-position: -400px 0; }
+  100% { background-position: 400px 0; }
+}
+.skel {
+  border-radius: 8px;
+  background: linear-gradient(100deg, var(--ink-700) 40%, var(--ink-800) 50%, var(--ink-700) 60%);
+  background-size: 800px 100%;
+  animation: skelShimmer 1.4s ease-in-out infinite;
+}
+.skelPlayer { aspect-ratio: 16/9; border-radius: var(--radius-lg); border: 1px solid var(--line-soft); }
+.playerLoading {
+  position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;
+  background: linear-gradient(100deg, #05080d 40%, var(--ink-800) 50%, #05080d 60%);
+  background-size: 800px 100%;
+  animation: skelShimmer 1.4s ease-in-out infinite;
+  color: var(--text-faint); font-size: 36px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .skel, .playerLoading { animation: none; }
+}
 
 /* ---------- criteria chips ---------- */
 .chips { display: flex; gap: 9px; flex-wrap: wrap; }

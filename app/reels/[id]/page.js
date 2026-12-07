@@ -1,39 +1,246 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { supabase } from "../../../lib/supabase";
 import { api, fmtTime } from "../../../lib/api";
+import { playerIdentity, groupByPlayer, sortPlayers, derivedReelTitle } from "../../../lib/players";
 import SegmentPlayer from "../../../components/SegmentPlayer";
 import UpgradeButton from "../../../components/UpgradeButton";
 
 // A reel page does exactly two things, per the PRD: watch the reel,
 // and send it to people by email. There is no editing here — the PRD
 // puts reel editing (labels, cutting clips, titles) out of scope.
+//
+// The three shareable things map to three surfaces: a GAME reel page
+// (the game reel + this game's player roster), a PLAYER reel page
+// (that player and their moments — no roster; the roster lives on
+// the game page), and individual CLIPS (each moment row can be
+// shared on its own from either reel page).
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function useRecipients() {
+  const [recipients, setRecipients] = useState([]);
+  const [input, setInput] = useState("");
+  const [err, setErr] = useState("");
+  const add = () => {
+    const v = input.trim().toLowerCase();
+    if (!v) return true;
+    if (!EMAIL_RE.test(v)) {
+      setErr(`"${v}" doesn't look like an email address.`);
+      return false;
+    }
+    setErr("");
+    if (!recipients.includes(v)) setRecipients([...recipients, v]);
+    setInput("");
+    return true;
+  };
+  const list = () => {
+    const v = input.trim().toLowerCase();
+    if (v && !EMAIL_RE.test(v)) {
+      setErr(`"${v}" doesn't look like an email address.`);
+      return null;
+    }
+    const out = v ? [...new Set([...recipients, v])] : recipients;
+    if (!out.length) {
+      setErr("Add at least one email address.");
+      return null;
+    }
+    return out;
+  };
+  const reset = () => {
+    setRecipients([]);
+    setInput("");
+    setErr("");
+  };
+  return { recipients, setRecipients, input, setInput, err, setErr, add, list, reset };
+}
+
+function RecipientInput({ rec, onSubmit, submitLabel }) {
+  return (
+    <>
+      <div className="chips" style={{ marginBottom: 8 }}>
+        {rec.recipients.map((r) => (
+          <button
+            type="button"
+            key={r}
+            className="chip static on"
+            title="Remove"
+            onClick={() => rec.setRecipients(rec.recipients.filter((x) => x !== r))}
+          >
+            {r} ✕
+          </button>
+        ))}
+      </div>
+      <div className="row">
+        <input
+          className="input"
+          type="email"
+          placeholder="grandma@example.com"
+          value={rec.input}
+          onChange={(e) => rec.setInput(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); rec.add(); } }}
+          style={{ flex: 1 }}
+        />
+        <button className="btn ghost" type="button" onClick={rec.add}>+ Add</button>
+        <button className="btn" type="button" onClick={onSubmit}>{submitLabel}</button>
+      </div>
+      {rec.err && <p className="error">{rec.err}</p>}
+      {rec.err && /Premium|upgrade/i.test(rec.err) && (
+        <div style={{ marginTop: 8 }}><UpgradeButton className="btn small" /></div>
+      )}
+    </>
+  );
+}
+
+// Inline share form for ONE clip, opened from its moment row. Same
+// honest behavior as reel sharing: recipients are recorded, no link
+// is created, no email is sent (delivery isn't connected yet).
+function ClipShareForm({ segment, reelId, premium, onShared }) {
+  const rec = useRecipients();
+  const [result, setResult] = useState(null);
+  const share = async () => {
+    const list = rec.list();
+    if (!list) return;
+    try {
+      await api(`/segments/${segment.id}/share`, {
+        method: "POST",
+        body: { recipients: list, reelId },
+      });
+      setResult({ recipients: list });
+      rec.reset();
+      onShared?.();
+    } catch (e) {
+      rec.setErr(e.message);
+    }
+  };
+  return (
+    <div className="panel" style={{ margin: "4px 0 12px", padding: 16 }}>
+      <strong style={{ fontSize: 14, textTransform: "uppercase", letterSpacing: "0.03em" }}>
+        Share this clip
+      </strong>
+      <p className="muted" style={{ margin: "6px 0 10px", fontSize: 14 }}>
+        {premium
+          ? "Send just this moment to the people you name."
+          : "Free plan: share with up to 3 people."}{" "}
+        Sharing records the people you name — nothing is posted publicly and no
+        public link is created. Delivery by email isn&rsquo;t connected yet, so
+        no email has been sent.
+      </p>
+      <RecipientInput rec={rec} onSubmit={share} submitLabel="Share clip" />
+      {result && (
+        <div className="notice" style={{ marginTop: 12 }}>
+          <p style={{ margin: 0 }}>
+            ✓ Recorded — this clip is shared with {result.recipients.join(", ")}.
+            No email has been sent; your recipients are saved on this clip.
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// The game's player roster: one entry per player (identity-grouped,
+// so label variants of the same player merge), filterable and
+// sortable, each entry opening that player's reel page.
+function Roster({ playerReels, premium }) {
+  const [query, setQuery] = useState("");
+  const [sort, setSort] = useState("number");
+  const groups = useMemo(() => {
+    const grouped = groupByPlayer(playerReels).map((g) => ({
+      ...g,
+      // Open the merged group's biggest reel; the reel page itself
+      // shows the player's merged moments.
+      openReel: g.items.reduce((a, b) => ((b.moment_count ?? 0) > (a.moment_count ?? 0) ? b : a)),
+      locked: g.items.every((i) => i.locked),
+    }));
+    const q = query.trim().toLowerCase();
+    const filtered = q
+      ? grouped.filter((g) => g.identity.display.toLowerCase().includes(q))
+      : grouped;
+    return sortPlayers(filtered, sort);
+  }, [playerReels, query, sort]);
+
+  return (
+    <div style={{ marginTop: 34 }}>
+      <h2 style={{ fontSize: 26 }}>Players in this game</h2>
+      <p className="muted">
+        The roster for this game — one entry per player. Open a player to watch
+        their individual reel.
+        {!premium ? " Player reels are a Premium feature — on your plan they stay locked." : ""}
+      </p>
+      <div className="row" style={{ margin: "12px 0 4px" }}>
+        <input
+          className="input"
+          type="search"
+          placeholder="Search the roster…"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          style={{ flex: 1, minWidth: 180 }}
+        />
+        <select className="input" value={sort} onChange={(e) => setSort(e.target.value)} style={{ width: "auto" }}>
+          <option value="number">Sort: jersey number</option>
+          <option value="moments">Sort: most moments</option>
+        </select>
+      </div>
+      {groups.length === 0 && <p className="muted">No players match that search.</p>}
+      <div className="grid">
+        {groups.map((g) => (
+          <div key={g.identity.key} className="card hoverable">
+            <div className="posterwrap">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={g.poster_url || g.openReel.poster_url || "/hero.jpg"}
+                alt=""
+                className={`poster${g.locked ? " blurred" : ""}`}
+              />
+              {g.locked ? (
+                <span className="lockbadge" aria-hidden="true">🔒 Premium</span>
+              ) : (
+                <span className="playbadge" aria-hidden="true">▶</span>
+              )}
+            </div>
+            <div className="cardBody">
+              <strong>{g.identity.display || "Player"}</strong>
+              <span className="muted">
+                {g.moment_count} {g.moment_count === 1 ? "moment" : "moments"}
+              </span>
+              <span className="row" style={{ marginTop: 8 }}>
+                <a href={`/reels/${g.openReel.id}`}>{g.locked ? "View player →" : "Watch reel →"}</a>
+              </span>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export default function ReelPage() {
   const { id } = useParams();
   const router = useRouter();
   const [data, setData] = useState(null);
   const [err, setErr] = useState("");
-  const [msg, setMsg] = useState("");
   const [playRequest, setPlayRequest] = useState(null);
   const [me, setMe] = useState(null);
-  const [recipients, setRecipients] = useState([]);
-  const [recipientInput, setRecipientInput] = useState("");
-  const [shareResult, setShareResult] = useState(null);
-  const [shareErr, setShareErr] = useState("");
   const [shares, setShares] = useState([]);
+  const [shareSegId, setShareSegId] = useState(null);
+  const rec = useRecipients();
+  const [shareResult, setShareResult] = useState(null);
 
   const load = () =>
     api(`/reels/${id}`)
       .then(setData)
       .catch((e) => setErr(e.message));
 
+  const loadShares = () => api(`/reels/${id}/shares`).then(setShares).catch(() => {});
+
   useEffect(() => {
     supabase.auth.getSession().then(({ data: s }) => {
       if (!s.session) return router.replace("/login");
       load();
       api("/me").then(setMe).catch(() => {});
-      api(`/reels/${id}/shares`).then(setShares).catch(() => {});
+      loadShares();
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, router]);
@@ -46,11 +253,12 @@ export default function ReelPage() {
   // playback is Premium — the backend minted no playback URL.
   if (data.locked) {
     const { reel: lr, segments: ls, upload: lu } = data;
+    const lIdn = playerIdentity(lr);
     return (
       <div style={{ maxWidth: 900, margin: "22px auto 0" }}>
         <span className="eyebrow">Player reel · Premium</span>
         <div className="row" style={{ margin: "8px 0 14px" }}>
-          <h1 style={{ fontSize: 36, margin: 0 }}>{lr.title}</h1>
+          <h1 style={{ fontSize: 36, margin: 0 }}>{derivedReelTitle(lr, lu)}</h1>
           <span className="badge warn">🔒 Locked</span>
         </div>
         <div className="posterwrap lockedwrap">
@@ -60,11 +268,11 @@ export default function ReelPage() {
         </div>
         <div className="panel" style={{ marginTop: 22 }}>
           <h3 style={{ textTransform: "uppercase", letterSpacing: "0.03em", marginTop: 0 }}>
-            The AI found {ls.length} {ls.length === 1 ? "moment" : "moments"} for {lr.player_label}
+            The AI found {ls.length} {ls.length === 1 ? "moment" : "moments"} for {lIdn.display || lr.player_label}
           </h3>
           <p className="muted">
             {lu?.team_name ? `${lu.team_name} · ` : ""}Upgrade to Premium to watch and
-            share {lr.player_label}&rsquo;s individual reel.
+            share {lIdn.display || lr.player_label}&rsquo;s individual reel.
           </p>
           {ls.map((s) => (
             <div key={s.id} className="seg">
@@ -92,93 +300,91 @@ export default function ReelPage() {
   const { reel, segments, upload, playbackUrl } = data;
   const included = segments.filter((s) => s.included);
   const includedIdx = (seg) => included.findIndex((s) => s.id === seg.id);
+  const sharedClipIds = new Set(shares.filter((s) => s.segment_id).map((s) => s.segment_id));
+  const isPlayerReel = reel.kind === "player";
+  const idn = playerIdentity(reel);
 
-  const addRecipient = () => {
-    const v = recipientInput.trim().toLowerCase();
-    if (!v) return;
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) return setShareErr(`"${v}" doesn't look like an email address.`);
-    setShareErr("");
-    if (!recipients.includes(v)) setRecipients([...recipients, v]);
-    setRecipientInput("");
-  };
   const shareByEmail = async () => {
-    setShareErr(""); setShareResult(null);
-    const list = recipientInput.trim() ? [...recipients, recipientInput.trim().toLowerCase()] : recipients;
-    if (!list.length) return setShareErr("Add at least one email address.");
+    const list = rec.list();
+    if (!list) return;
+    setShareResult(null);
     try {
       await api(`/reels/${id}/share`, { method: "POST", body: { recipients: list } });
       setShareResult({ recipients: list });
-      setRecipients([]);
-      setRecipientInput("");
-      api(`/reels/${id}/shares`).then(setShares).catch(() => {});
+      rec.reset();
+      loadShares();
       load();
     } catch (e) {
-      setShareErr(e.message);
+      rec.setErr(e.message);
     }
   };
 
   return (
     <div style={{ maxWidth: 900, margin: "22px auto 0" }}>
-      <span className="eyebrow">Your reel</span>
+      <span className="eyebrow">{isPlayerReel ? "Player reel" : "Your reel"}</span>
       <p className="muted" style={{ margin: "8px 0 2px" }}>
         {upload?.team_name} {upload?.player_name && `· ${upload.player_name}`} {upload?.jersey_number && `#${upload.jersey_number}`}
       </p>
       <div className="row" style={{ marginBottom: 14 }}>
-        <h1 style={{ fontSize: 36, margin: 0 }}>{reel.title}</h1>
+        <h1 style={{ fontSize: 36, margin: 0 }}>{derivedReelTitle(reel, upload)}</h1>
         {shares.length ? <span className="badge live">● Shared</span> : <span className="badge">Not shared yet</span>}
+        {data.partial && (
+          <span className="badge warn">
+            ⏳ Highlights so far — {data.partial.makes} {data.partial.makes === 1 ? "moment" : "moments"} · still processing
+          </span>
+        )}
       </div>
+      {isPlayerReel && (
+        <p className="muted" style={{ marginTop: 0 }}>
+          Every moment for {idn.display || reel.player_label} in this game.
+        </p>
+      )}
       <SegmentPlayer
         src={playbackUrl}
         segments={included}
         playRequest={playRequest}
       />
       <h2 style={{ marginTop: 34, fontSize: 26 }}>Moments in this reel</h2>
-      <p className="muted">The AI found these moments in your game film. Preview any moment on its own.</p>
+      <p className="muted">The AI found these moments in your game film. Preview any moment on its own, or share a single clip.</p>
       {segments.map((s) => (
-        <div key={s.id} className={`seg${s.included ? "" : " off"}`}>
-          <span>
-            <strong>{s.label}</strong>{" "}
-            <span className="muted">
-              {fmtTime(Number(s.start_s))}–{fmtTime(Number(s.end_s))} · {s.moment_type}
+        <div key={s.id}>
+          <div className={`seg${s.included ? "" : " off"}`}>
+            <span>
+              <strong>{s.label}</strong>{" "}
+              <span className="muted">
+                {fmtTime(Number(s.start_s))}–{fmtTime(Number(s.end_s))} · {s.moment_type}
+              </span>
+              {sharedClipIds.has(s.id) && <span className="badge live" style={{ marginLeft: 8 }}>● Shared</span>}
             </span>
-          </span>
-          <button
-            className="btn small ghost"
-            onClick={() => setPlayRequest({ index: includedIdx(s), nonce: Date.now() })}
-            disabled={!s.included}
-          >
-            ▶ Preview
-          </button>
+            <span className="row" style={{ gap: 8 }}>
+              <button
+                className="btn small ghost"
+                onClick={() => setShareSegId(shareSegId === s.id ? null : s.id)}
+                disabled={!s.included}
+              >
+                Share
+              </button>
+              <button
+                className="btn small ghost"
+                onClick={() => setPlayRequest({ index: includedIdx(s), nonce: Date.now() })}
+                disabled={!s.included}
+              >
+                ▶ Preview
+              </button>
+            </span>
+          </div>
+          {shareSegId === s.id && (
+            <ClipShareForm segment={s} reelId={id} premium={Boolean(me?.premium)} onShared={loadShares} />
+          )}
         </div>
       ))}
-      {data.gameReel && reel.kind === "player" && (
+      {data.gameReel && isPlayerReel && (
         <p style={{ marginTop: 26 }}>
           <a href={`/reels/${data.gameReel.id}`}>← The game reel — all {data.gameReel.moment_count} moments from this game</a>
         </p>
       )}
-      {data.playerReels && data.playerReels.length > 0 && (
-        <div style={{ marginTop: 30 }}>
-          <h2 style={{ fontSize: 26 }}>Player reels from this game</h2>
-          <p className="muted">
-            One reel per player, cut from the same game.
-            {me && !me.premium ? " Player reels are a Premium feature — on your plan they stay locked." : ""}
-          </p>
-          {data.playerReels.map((pr) => (
-            <div key={pr.id} className="seg">
-              <span>
-                <strong>{pr.player_label}</strong>{" "}
-                <span className="muted">
-                  {pr.moment_count} {pr.moment_count === 1 ? "moment" : "moments"}
-                </span>
-              </span>
-              {pr.locked ? (
-                <span className="badge warn">🔒 Premium</span>
-              ) : (
-                <a className="btn small ghost" href={`/reels/${pr.id}`}>▶ Watch</a>
-              )}
-            </div>
-          ))}
-        </div>
+      {!isPlayerReel && data.playerReels && data.playerReels.length > 0 && (
+        <Roster playerReels={data.playerReels} premium={Boolean(me?.premium)} />
       )}
       <div className="panel" style={{ marginTop: 30 }}>
         <h3 style={{ textTransform: "uppercase", letterSpacing: "0.03em", marginTop: 0 }}>
@@ -192,36 +398,7 @@ export default function ReelPage() {
           public link is created. Delivery by email isn&rsquo;t connected yet, so
           your recipients are recorded and no email has been sent.
         </p>
-        <div className="chips" style={{ marginBottom: 8 }}>
-          {recipients.map((r) => (
-            <button
-              type="button"
-              key={r}
-              className="chip static on"
-              title="Remove"
-              onClick={() => setRecipients(recipients.filter((x) => x !== r))}
-            >
-              {r} ✕
-            </button>
-          ))}
-        </div>
-        <div className="row">
-          <input
-            className="input"
-            type="email"
-            placeholder="grandma@example.com"
-            value={recipientInput}
-            onChange={(e) => setRecipientInput(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addRecipient(); } }}
-            style={{ flex: 1 }}
-          />
-          <button className="btn ghost" type="button" onClick={addRecipient}>+ Add</button>
-          <button className="btn" type="button" onClick={shareByEmail}>Share reel</button>
-        </div>
-        {shareErr && <p className="error">{shareErr}</p>}
-        {shareErr && /Premium|upgrade/i.test(shareErr) && (
-          <div style={{ marginTop: 8 }}><UpgradeButton className="btn small" /></div>
-        )}
+        <RecipientInput rec={rec} onSubmit={shareByEmail} submitLabel="Share reel" />
         {shareResult && (
           <div className="notice" style={{ marginTop: 14 }}>
             <p style={{ margin: 0 }}>

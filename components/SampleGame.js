@@ -11,18 +11,85 @@ import SegmentPlayer from "./SegmentPlayer";
 // individual reel per player — plus the email-sharing mockup.
 // Data comes from GET /public/sample, which serves exactly this one
 // designated game. There is no other public listing anywhere.
+// Designed loading state for the sample section: the real section
+// head (static copy) plus skeleton blocks shaped like the loaded
+// layout — story blocks, the player, the timeline, the card grid —
+// so the section holds its place from first paint instead of
+// sitting empty (or jumping) while /public/sample is in flight.
+function SampleSkeleton() {
+  return (
+    <section className="section" id="sample-game" aria-busy="true" aria-label="Loading the sample game">
+      <div className="sectionHead">
+        <span className="eyebrow">The sample game</span>
+        <h2 style={{ marginTop: 10 }}>One full game in. A reel for the team, a reel for every kid.</h2>
+        <p>
+          This is a real game, processed start to finish by SidelineReel — no clips were
+          pre-picked. Every score below passed one strict AI judging pass that counts a
+          play only when the ball is clearly seen going in — borderline plays are left out.
+        </p>
+      </div>
+
+      <div className="sampleStory" aria-hidden="true">
+        <div className="storyBlock">
+          <span className="eyebrow">In — the full game</span>
+          <div className="skel" style={{ height: 23, width: "82%" }} />
+          <div className="skel" style={{ height: 14, width: "64%" }} />
+        </div>
+        <div className="storyArrow" aria-hidden="true">→</div>
+        <div className="storyBlock">
+          <span className="eyebrow">Out — what the AI cut</span>
+          <div className="skel" style={{ height: 23, width: "88%" }} />
+          <div className="skel" style={{ height: 14, width: "58%" }} />
+        </div>
+      </div>
+
+      <div className="showcase" style={{ marginTop: 22 }} aria-hidden="true">
+        <div className="skel skelPlayer" />
+        <div className="timeline">
+          <div className="track" />
+        </div>
+        <div className="skel" style={{ height: 40, width: 216, borderRadius: 999, marginTop: 8 }} />
+      </div>
+
+      <div className="sampleGrid" style={{ marginTop: 22 }} aria-hidden="true">
+        {[0, 1, 2].map((i) => (
+          <div key={i} className="card">
+            <div className="posterwrap skel" style={{ borderRadius: 0 }} />
+            <div className="cardBody">
+              <div className="skel" style={{ height: 18, width: "62%" }} />
+              <div className="skel" style={{ height: 13, width: "90%" }} />
+              <div className="skel" style={{ height: 13, width: "72%" }} />
+              <div className="skel" style={{ height: 32, width: 178, borderRadius: 999, marginTop: 8 }} />
+            </div>
+          </div>
+        ))}
+        <div className="card">
+          <div className="cardBody" style={{ paddingTop: 18 }}>
+            <div className="skel" style={{ height: 13, width: "46%" }} />
+            <div className="skel" style={{ height: 24, width: "78%", marginTop: 6 }} />
+            <div className="skel" style={{ height: 13, width: "92%" }} />
+            <div className="skel" style={{ height: 13, width: "84%" }} />
+            <div className="skel" style={{ height: 40, width: "100%", marginTop: 10 }} />
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 export default function SampleGame() {
   const [data, setData] = useState(null);
+  const [failed, setFailed] = useState(false);
   const [emails, setEmails] = useState([]);
   const [input, setInput] = useState("");
   const [mockMsg, setMockMsg] = useState("");
   const [watching, setWatching] = useState(null);
 
   useEffect(() => {
-    apiPublic("/public/sample").then(setData).catch(() => setData(null));
+    apiPublic("/public/sample").then(setData).catch(() => setFailed(true));
   }, []);
 
-  if (!data) return null;
+  if (!data) return failed ? null : <SampleSkeleton />;
   const { upload, gameReel, playerReels } = data;
   // The sample's scoring word, from the game itself: the reel holds
   // ONLY verified scoring plays, so the copy names them for what they
@@ -115,7 +182,7 @@ export default function SampleGame() {
             <div key={p.reel.id} className="card hoverable">
               <div className="posterwrap">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={p.reel.poster_url || "/hero.jpg"} alt="" className="poster" />
+                <img src={p.reel.poster_url || data.samplePoster || "/hero.jpg"} alt="" className="poster" />
                 <span className="playbadge" aria-hidden="true">▶</span>
                 <span className="badge volt sampletag">Player reel</span>
               </div>

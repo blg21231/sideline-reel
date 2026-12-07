@@ -19,6 +19,10 @@ export default function Home() {
           point — spots the player in each one, and cuts a game reel for the team plus a personal reel for every kid —
           ready to send to families by email.
         </p>
+        <p className="muted" style={{ maxWidth: 640 }}>
+          Proof of concept: we analyze the <strong>first 10 minutes</strong> of your game.
+          Upload the full game if you like — your reels are built from those first 10 minutes.
+        </p>
         <div className="row">
           <Link href="/upload" className="btn">Upload a game — it&rsquo;s free</Link>
           <a href="#sample-game" className="btn ghost">See the sample game</a>
@@ -52,7 +56,8 @@ export default function Home() {
               <span className="badge volt">★ Premium</span>
               <h3 style={{ margin: "10px 0 4px", textTransform: "uppercase" }}>$20 / month</h3>
               <p className="muted" style={{ marginTop: 0 }}>
-                Unlimited uploads, full games up to 3 hours · individual player reels unlocked ·
+                Unlimited uploads of games up to 3 hours (proof-of-concept analysis covers
+                the first 10 minutes of each game) · individual player reels unlocked ·
                 share any reel with as many families as you like.
               </p>
               <Link href="/login" className="btn">Go Premium</Link>
