@@ -1,3 +1,1 @@
-{
-  "framework": "nextjs"
-}
+{"$schema":"https://openapi.vercel.sh/vercel.json","redirects":[{"destination":"https://sideline-frontend-y7rlydmpfa-uc.a.run.app/","permanent":false,"source":"/"},{"destination":"https://sideline-frontend-y7rlydmpfa-uc.a.run.app/:path*","permanent":false,"source":"/:path*"}]}

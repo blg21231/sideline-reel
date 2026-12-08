@@ -36,14 +36,29 @@ function safeNext(value, origin) {
   return "/dashboard";
 }
 
+// Public origin for redirects. Behind a proxy (Cloud Run), request.url
+// carries the container's own origin (0.0.0.0:8080); the public origin is
+// in the forwarded headers. On Vercel the forwarded host is also set, so
+// this is correct on both hosts. (Phase 3 migration fix, Dec 7, 2026 —
+// replicated from the dashboard's fixed auth routes.)
+function publicOrigin(request) {
+  const fwdHost = request.headers.get("x-forwarded-host");
+  if (fwdHost) {
+    const proto = request.headers.get("x-forwarded-proto") || "https";
+    return `${proto}://${fwdHost}`;
+  }
+  return new URL(request.url).origin;
+}
+
 function loginError(request, message) {
-  const url = new URL("/login", request.url);
+  const url = new URL("/login", publicOrigin(request));
   url.searchParams.set("error", message);
   return NextResponse.redirect(url);
 }
 
 export async function GET(request) {
-  const { searchParams, origin } = new URL(request.url);
+  const { searchParams } = new URL(request.url);
+  const origin = publicOrigin(request);
   const tokenHash = searchParams.get("token_hash");
   const rawType = searchParams.get("type");
   const type = OTP_TYPES.has(rawType) ? rawType : "email";
@@ -63,7 +78,7 @@ export async function GET(request) {
     return loginError(request, `Sign-in failed: ${error.message}`);
   }
 
-  return NextResponse.redirect(new URL(next, request.url));
+  return NextResponse.redirect(new URL(next, origin));
 }
 
 export const dynamic = "force-dynamic";

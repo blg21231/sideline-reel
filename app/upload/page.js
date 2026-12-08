@@ -159,7 +159,8 @@ export default function UploadPage() {
   const [otherJob, setOtherJob] = useState(null); // an in-flight job that is NOT this session's — offered as a resume link under the form, never auto-attached
   const [reconnecting, setReconnecting] = useState(false);
   const [resumePending, setResumePending] = useState(false); // upload registered, job start failed — retry affordance, never a dead button
-  const [flowError, setFlowError] = useState(""); // terminal processing-view error (job failed / watch session ended)
+  const [flowError, setFlowError] = useState(""); // terminal processing-view error (job failed only)
+  const [watchNote, setWatchNote] = useState(""); // neutral note: this page stopped watching while the job itself is still processing — never an error
   const watchingRef = useRef(null); // jobId the observe loop is currently polling (loop guard)
   const verifyPollRef = useRef([]); // {t, v} — this page's own poll history of verifyStats.windows; the ETA's verify drain rate is measured from it
   const reelIdRef = useRef(null);
@@ -214,7 +215,12 @@ export default function UploadPage() {
     let last = null;
     let pollFailures = 0;
     try {
-      for (let i = 0; i < 900; i++) {
+      // No iteration cap: a full game can take well over an hour,
+      // and the old 900-poll (~30 min) budget made the page declare
+      // "Processing stopped" on healthy jobs that were still
+      // running (Bruce's re-test, Dec 8, 2026). The page observes
+      // until the job itself reaches a terminal state.
+      for (;;) {
         let waitMs = 2000;
         try {
           last = await api(`/jobs/${jobId}`);
@@ -240,9 +246,11 @@ export default function UploadPage() {
       writeSessionJobId(null);
       setFlowError(last.job.error || "Processing failed — please try again.");
     } else if (last) {
-      // Watch budget spent with the job still going: the worker
-      // keeps processing it; say so and offer the exits.
-      setFlowError("Still processing — the worker keeps going on it. Reload this page to keep watching, or find the game in My Reels.");
+      // The watch loop ended without a terminal state (e.g. the
+      // component lifecycle cut it short) while the job itself is
+      // still processing: that is a neutral note, NOT an error —
+      // the worker keeps going regardless of this page.
+      setWatchNote("Still processing — the worker keeps going on it even if you leave this page. Reload to keep watching here, or find the game in My Reels.");
     }
   };
 
@@ -259,6 +267,7 @@ export default function UploadPage() {
     writeSessionJobId(job.id); // this session's job — the only one page loads may auto-attach to
     setResumePending(false);
     setFlowError("");
+    setWatchNote("");
     reelIdRef.current = reel.id;
     setReelId(reel.id);
     // Seed the processing view from the job row itself so stage,
@@ -604,6 +613,12 @@ export default function UploadPage() {
         {stage === "processing" && flowError && (
           <div className="panel" style={{ marginTop: 14 }}>
             <p className="error" style={{ marginTop: 0 }}>{flowError}</p>
+            <a className="btn" href="/dashboard">Go to My Reels →</a>
+          </div>
+        )}
+        {stage === "processing" && watchNote && !flowError && (
+          <div className="panel" style={{ marginTop: 14, borderColor: "var(--volt)" }}>
+            <p className="muted" style={{ marginTop: 0 }}>{watchNote}</p>
             <a className="btn" href="/dashboard">Go to My Reels →</a>
           </div>
         )}
