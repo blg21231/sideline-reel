@@ -20,6 +20,24 @@ function fmtDate(iso) {
     : d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
 }
 
+// Card badge for an unfinished job. Processing is page-driven, so a
+// job nobody has driven for over an hour is not "processing" in any
+// honest sense — abandoned test jobs sat wearing PROCESSING badges
+// for days (Dec 4–7, 2026). Display only: the badge reads the job's
+// updated_at and never writes status; a fresh job shows its status
+// exactly as before, and opening the game resumes a paused one.
+const STALE_JOB_MS = 60 * 60 * 1000; // 1 hour
+function jobBadgeLabel(job) {
+  if (
+    job.status === "processing" &&
+    job.updated_at &&
+    Date.now() - new Date(job.updated_at).getTime() > STALE_JOB_MS
+  ) {
+    return "Paused — open to resume";
+  }
+  return `${job.status}…`;
+}
+
 export default function DashboardPage() {
   const router = useRouter();
   const [reels, setReels] = useState(null);
@@ -240,7 +258,7 @@ export default function DashboardPage() {
                         <span className="badge">Game reel</span>
                         <span className="badge">Private — yours only</span>
                         {g.job && g.job.status !== "done" && (
-                          <span className="badge warn">{g.job.status}…</span>
+                          <span className="badge warn">{jobBadgeLabel(g.job)}</span>
                         )}
                         {g.job && g.job.status !== "done" && g.job.progress?.partialReel && (
                           <span className="badge warn">

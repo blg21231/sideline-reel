@@ -24,8 +24,9 @@ function SampleSkeleton() {
         <h2 style={{ marginTop: 10 }}>One full game in. A reel for the team, a reel for every kid.</h2>
         <p>
           This is a real game, processed start to finish by SidelineReel — no clips were
-          pre-picked. Every score below passed one strict AI judging pass that counts a
-          play only when the ball is clearly seen going in — borderline plays are left out.
+          pre-picked. Every score below passed two independent strict AI judging passes
+          that count a play only when the ball is clearly seen going in — and only plays
+          both passes agree on make the reel, so borderline plays are left out.
         </p>
       </div>
 
@@ -115,8 +116,8 @@ export default function SampleGame() {
     const list = input.trim() ? [...emails, input.trim().toLowerCase()] : emails;
     if (!list.length) return setMockMsg("Add a family email or two first — that's who the reel goes to.");
     setMockMsg(
-      `That's the flow: the reel is recorded as shared with ${list.join(", ")} — the named recipients, and nobody else. ` +
-        `There is no public link. In the live product the reel reaches them by email; delivery by email isn't connected yet, so for now recipients are recorded. ` +
+      `That's the flow: in the live product, ${list.join(", ")} each get an email with a private link to this reel — the named recipients, and nobody else. ` +
+        `There is no public link; the link in each email works only for that share. (This sample is a mockup, so nothing was actually sent.) ` +
         (list.length <= 3
           ? "On the Free plan you can share a game reel with up to 3 people; Premium shares any reel with everyone."
           : "More than 3 recipients — that's a Premium share. Free covers up to 3 people per game reel.")
@@ -132,8 +133,9 @@ export default function SampleGame() {
         <h2 style={{ marginTop: 10 }}>One full game in. A reel for the team, a reel for every kid.</h2>
         <p>
           This is a real game, processed start to finish by SidelineReel — no clips were
-          pre-picked. Every score below passed one strict AI judging pass that counts a
-          play only when the ball is clearly seen going in — borderline plays are left out.
+          pre-picked. Every score below passed two independent strict AI judging passes
+          that count a play only when the ball is clearly seen going in — and only plays
+          both passes agree on make the reel, so borderline plays are left out.
         </p>
       </div>
 

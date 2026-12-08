@@ -1,0 +1,19 @@
+# Cloud Build for the SidelineReel frontend image (Cloud Run).
+# NEXT_PUBLIC_* are inlined at build time; pass them as substitutions:
+#   gcloud builds submit --config=cloudbuild.yaml \
+#     --substitutions=_SUPABASE_URL=...,_SUPABASE_ANON_KEY=...,_BACKEND_URL=...
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - -t
+      - us-central1-docker.pkg.dev/sideline-reel-worker/apps/sideline-frontend:latest
+      - --build-arg
+      - NEXT_PUBLIC_SUPABASE_URL=$_SUPABASE_URL
+      - --build-arg
+      - NEXT_PUBLIC_SUPABASE_ANON_KEY=$_SUPABASE_ANON_KEY
+      - --build-arg
+      - NEXT_PUBLIC_BACKEND_URL=$_BACKEND_URL
+      - .
+images:
+  - us-central1-docker.pkg.dev/sideline-reel-worker/apps/sideline-frontend:latest

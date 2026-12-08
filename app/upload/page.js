@@ -8,7 +8,31 @@ import UpgradeButton from "../../components/UpgradeButton";
 
 const MAX_MB = 10240; // matches backend + storage limit (10 GB, raised 2026-12-04); real game footage is multi-GB
 
-// Count only IN-SCOPE windows (offsets under the 10-minute cap)
+// The job THIS browser session started (or explicitly resumed).
+// Only this job may auto-attach on page load — a bare visit to
+// /upload always renders the fresh form, even when the account
+// has other games still processing (Dec 7, 2026: the reattach
+// effect dropped Bruce into an old abandoned job's processing
+// view when he came to start a NEW game, and kept that job
+// looking fresh). Other in-flight jobs are offered as a link.
+const SESSION_JOB_KEY = "sidelineReelActiveJobId";
+
+function readSessionJobId() {
+  try {
+    return sessionStorage.getItem(SESSION_JOB_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeSessionJobId(jobId) {
+  try {
+    if (jobId) sessionStorage.setItem(SESSION_JOB_KEY, jobId);
+    else sessionStorage.removeItem(SESSION_JOB_KEY);
+  } catch {}
+}
+
+// Count only IN-SCOPE windows (offsets under the plan's analysis cap)
 // in a progress map — a job planned before the cap existed can
 // carry spliced/judged entries beyond it, and those must not push
 // the displayed progress past 100% or distort the ETA.
@@ -18,39 +42,100 @@ function countInScope(map, capS) {
   return keys.filter((k) => Number(k) < capS).length;
 }
 
-// "About X min left at current pace" from the backend's rate
-// samples ({t, n} of spliced+judged over time). Uses the recent
-// window (last ~90s of samples) so the estimate tracks speedups;
-// returns null until there is enough progress to estimate honestly.
-function etaText(jobInfo) {
+// "About X min left at current pace" — WHOLE-RUN rate on the
+// judged basis. The previous version summed per-stage remainders,
+// each priced at a stage rate derived from gap-clamped "active"
+// time; on the 809-window Olympic test (Dec 7, 2026) it printed
+// "26 min left" at 75 judged while the run's own measured
+// average already said ~38 — the active-time clamp excluded the
+// dead time between bursts, and the splice term priced splicing
+// as if it ran after judging instead of feeding it. Rules now:
+//  - ONE rate: judged completions over the WHOLE run's measured
+//    span (first to last rate sample, real elapsed time). A
+//    window counts only once fully settled — triage "no", or
+//    double-verified for candidates — so the average prices in
+//    every stage and stall the run has actually experienced, and
+//    the estimate can never assume a pace faster than the run's
+//    own measured average so far.
+//  - Verify-backlog weighting: candidates triage found that the
+//    strict pass has not settled yet finish at the VERIFY drain
+//    rate, not the blended judged rate — a run whose triage
+//    mostly says "no" can look fast while a verify queue grows
+//    behind it. The drain rate is measured from this page's own
+//    polls of verifyStats.windows (verifyPollRatePerMin), under
+//    the same minimum-evidence gates; while it is not yet
+//    measurable, the blended rate carries the whole remainder.
+//  - Minimum evidence before any number: >= 8 judged units over
+//    a >= 30s sample span. Below that, no numeric ETA at all —
+//    never project from 1–3 samples.
+//  - Every window judged but the job not done: what remains is
+//    rendering/finalizing — a finishing state, never a count.
+// (Rate samples are capped at 240 by the pipeline, oldest first;
+// on very long jobs the "whole run" is the retained window of it,
+// still the run's own measured average over that window.)
+const ETA_MIN_UNITS = 8;
+const ETA_MIN_SPAN_MS = 30000;
+
+function wholeRunJudgedRatePerMin(samples) {
+  const pts = (samples ?? []).filter(
+    (s) => s && typeof s.t === "number" && typeof s.j === "number"
+  );
+  if (pts.length < 2) return null;
+  const first = pts[0];
+  const last = pts[pts.length - 1];
+  if (last.j < ETA_MIN_UNITS) return null;
+  const units = last.j - first.j;
+  if (units < 4) return null;
+  const spanMs = last.t - first.t;
+  if (spanMs < ETA_MIN_SPAN_MS) return null;
+  return units / (spanMs / 60000);
+}
+
+// The verify drain rate from this page's own poll history of
+// verifyStats.windows ({t, v} samples, one per distinct count the
+// page observes): verified windows over the wall span in which
+// they landed. Null until enough verifies have been watched.
+function verifyPollRatePerMin(pollSamples) {
+  const pts = (pollSamples ?? []).filter(
+    (s) => s && typeof s.t === "number" && typeof s.v === "number"
+  );
+  if (pts.length < 2) return null;
+  const first = pts[0];
+  const last = pts[pts.length - 1];
+  const gained = last.v - first.v;
+  if (gained < 4) return null;
+  const spanMs = last.t - first.t;
+  if (spanMs < ETA_MIN_SPAN_MS) return null;
+  return gained / (spanMs / 60000);
+}
+
+function etaText(jobInfo, verifyPollSamples) {
   const p = jobInfo?.progress;
   const total = p?.windowsTotal;
   if (!total) return null;
-  const done = countInScope(p.spliced, p.capSeconds) + countInScope(p.judged, p.capSeconds);
-  const remaining = 2 * total - done;
-  if (done < 4 || remaining <= 0) return null;
-  const samples = (p.rateSamples ?? []).filter((s) => s && s.t && typeof s.n === "number");
-  let ratePerMin = null;
-  if (samples.length >= 2) {
-    const last = samples[samples.length - 1];
-    let first = samples[0];
-    for (const s of samples) {
-      if (last.t - s.t <= 90000) { first = s; break; }
-    }
-    const spanMin = (last.t - first.t) / 60000;
-    if (spanMin >= 0.25 && last.n > first.n) ratePerMin = (last.n - first.n) / spanMin;
+  const judgedN = countInScope(p.judged, p.capSeconds);
+  if (judgedN >= total) {
+    // Judging is complete; what remains is building the reels.
+    return jobInfo?.job?.status === "done" ? null : "Finishing up — building your reels…";
   }
-  if (!ratePerMin) {
-    // Fallback for jobs without samples yet: overall average pace.
-    const started = jobInfo?.job?.created_at ? Date.parse(jobInfo.job.created_at) : null;
-    if (started) {
-      const elapsedMin = (Date.now() - started) / 60000;
-      if (elapsedMin >= 0.5) ratePerMin = done / elapsedMin;
-    }
-  }
-  if (!ratePerMin || ratePerMin <= 0) return null;
-  const mins = Math.max(1, Math.round(remaining / ratePerMin));
-  return `About ${mins} min left at current pace.`;
+  const samples = (p.rateSamples ?? []).filter(
+    (s) => s && s.t && (typeof s.s === "number" || typeof s.j === "number")
+  );
+  const rateJ = wholeRunJudgedRatePerMin(samples);
+  if (!rateJ) return null;
+  const remaining = total - judgedN;
+  // Candidates found but not yet settled by the strict pass:
+  // they finish at the verify drain rate, not the blended rate.
+  const backlog = Math.min(
+    remaining,
+    Math.max(0, (p.triageStats?.candidates ?? 0) - (p.verifyStats?.windows ?? 0))
+  );
+  const rateV = backlog > 0 ? verifyPollRatePerMin(verifyPollSamples) : null;
+  const mins =
+    backlog > 0 && rateV
+      ? (remaining - backlog) / rateJ + backlog / rateV
+      : remaining / rateJ;
+  return `About ${Math.max(1, Math.round(mins))} min left at current pace.`;
 }
 
 export default function UploadPage() {
@@ -71,7 +156,14 @@ export default function UploadPage() {
   const [upgradeBlock, setUpgradeBlock] = useState("");
   const [jobInfo, setJobInfo] = useState(null);
   const [reelId, setReelId] = useState(null);
+  const [otherJob, setOtherJob] = useState(null); // an in-flight job that is NOT this session's — offered as a resume link under the form, never auto-attached
   const [reconnecting, setReconnecting] = useState(false);
+  const [resumePending, setResumePending] = useState(false); // upload registered, job start failed — retry affordance, never a dead button
+  const [flowError, setFlowError] = useState(""); // terminal processing-view error (job failed / watch session ended)
+  const watchingRef = useRef(null); // jobId the observe loop is currently polling (loop guard)
+  const verifyPollRef = useRef([]); // {t, v} — this page's own poll history of verifyStats.windows; the ETA's verify drain rate is measured from it
+  const reelIdRef = useRef(null);
+  const registeredRef = useRef(null); // the registered upload row, once POST /uploads succeeds
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => {
@@ -93,6 +185,151 @@ export default function UploadPage() {
     const iv = setInterval(() => setPrepElapsed(Math.floor((Date.now() - started) / 1000)), 500);
     return () => clearInterval(iv);
   }, [stage]);
+
+  // Poll history for the ETA's verify drain rate: one sample
+  // per distinct verifyStats.windows count this page observes.
+  useEffect(() => {
+    const v = jobInfo?.progress?.verifyStats?.windows;
+    if (typeof v !== "number") return;
+    const arr = verifyPollRef.current;
+    if (!arr.length || arr[arr.length - 1].v !== v) {
+      arr.push({ t: Date.now(), v });
+      if (arr.length > 400) arr.splice(0, arr.length - 400);
+    }
+  }, [jobInfo]);
+
+  // The processing view OBSERVES the job — it never drives it.
+  // Processing is owned by the standalone worker (Dec 7, 2026,
+  // worker-ownership pass): this loop polls GET /jobs/:id on the
+  // 2s cadence and renders from the job row until the job settles.
+  // The page used to POST /jobs/:id/advance here, which made the
+  // app a competing driver: its 75s claims fenced the worker out
+  // of the very job the user was watching, and slice driving
+  // hard-stuck fresh jobs whose adoption sweep outlasted a slice.
+  // Every poll is timeout-bounded (lib/api.js), so a stalled call
+  // rejects and the retry backoff below engages.
+  const watchJob = async (jobId) => {
+    if (watchingRef.current === jobId) return;
+    watchingRef.current = jobId;
+    let last = null;
+    let pollFailures = 0;
+    try {
+      for (let i = 0; i < 900; i++) {
+        let waitMs = 2000;
+        try {
+          last = await api(`/jobs/${jobId}`);
+          pollFailures = 0;
+          setReconnecting(false);
+          setJobInfo(last);
+          if (last.job.status === "done" || last.job.status === "failed") break;
+        } catch {
+          pollFailures += 1;
+          if (pollFailures >= 3) setReconnecting(true);
+          waitMs = Math.min(2000 * 2 ** (pollFailures - 1), 15000);
+        }
+        await new Promise((r) => setTimeout(r, waitMs));
+      }
+    } finally {
+      if (watchingRef.current === jobId) watchingRef.current = null;
+    }
+    if (last?.job.status === "done") {
+      writeSessionJobId(null); // settled — a later visit starts fresh
+      if (reelIdRef.current) router.push(`/reels/${reelIdRef.current}`);
+      else router.push("/dashboard");
+    } else if (last?.job.status === "failed") {
+      writeSessionJobId(null);
+      setFlowError(last.job.error || "Processing failed — please try again.");
+    } else if (last) {
+      // Watch budget spent with the job still going: the worker
+      // keeps processing it; say so and offer the exits.
+      setFlowError("Still processing — the worker keeps going on it. Reload this page to keep watching, or find the game in My Reels.");
+    }
+  };
+
+  // Create the job for an already-registered upload and start
+  // watching it. Used by submit and by the retry affordance shown
+  // when job creation fails after the upload is safely registered.
+  const startJob = async (uploadId) => {
+    // No criteria to pick: per the PRD the AI finds the highlights
+    // (starting with goals) and the player involved in each.
+    const { job, reel } = await api("/jobs", {
+      method: "POST",
+      body: { uploadId, presets: ["goals"] },
+    });
+    writeSessionJobId(job.id); // this session's job — the only one page loads may auto-attach to
+    setResumePending(false);
+    setFlowError("");
+    reelIdRef.current = reel.id;
+    setReelId(reel.id);
+    // Seed the processing view from the job row itself so stage,
+    // counts, and the progress bar render from the first frame —
+    // never a lone status sentence waiting on the first poll.
+    setJobInfo({ job, stage: job.stage, progress: job.progress || {}, highlights: [] });
+    setStage("processing");
+    watchJob(job.id);
+  };
+
+  // Attach the processing view to a job row: resolve its game
+  // reel, seed the view from the row, and start watching it.
+  const attachJob = async (job) => {
+    if (watchingRef.current) return;
+    const reels = await api("/reels/mine").catch(() => []);
+    const reel =
+      (reels || []).find((r) => r.job_id === job.id && r.kind === "game") ||
+      (reels || []).find((r) => r.job_id === job.id);
+    if (watchingRef.current) return;
+    if (reel) {
+      reelIdRef.current = reel.id;
+      setReelId(reel.id);
+    }
+    setJobInfo({ job, stage: job.stage, progress: job.progress || {}, highlights: [] });
+    setStage("processing");
+    watchJob(job.id);
+  };
+
+  // Explicitly resume an in-flight job that is not this
+  // session's (the link under the form): it becomes the
+  // session's job, so a later reload resumes it too.
+  const resumeOther = async () => {
+    const job = otherJob;
+    if (!job) return;
+    writeSessionJobId(job.id);
+    setOtherJob(null);
+    try {
+      await attachJob(job);
+    } catch {}
+  };
+
+  // Page load NEVER hijacks the form. Auto-attach happens only
+  // for the job this session started or explicitly resumed
+  // (sessionStorage) and only while it is still in flight — the
+  // same-session reload case. Any OTHER in-flight job is
+  // surfaced as a resume link under the form; a visit with
+  // neither renders the fresh upload form, always.
+  useEffect(() => {
+    if (!ready) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const jobs = await api("/jobs");
+        if (cancelled) return;
+        const list = jobs || [];
+        const sessionId = readSessionJobId();
+        const mine = sessionId ? list.find((j) => j.id === sessionId) : null;
+        if (mine && (mine.status === "queued" || mine.status === "processing")) {
+          await attachJob(mine);
+          return;
+        }
+        if (sessionId) writeSessionJobId(null); // settled or gone — stop offering it
+        const other = list.find(
+          (j) => j.id !== sessionId && (j.status === "queued" || j.status === "processing")
+        );
+        if (other && !cancelled) setOtherJob(other);
+      } catch {}
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready]);
 
   const pickFile = (f) => {
     if (!f) return;
@@ -132,12 +369,13 @@ export default function UploadPage() {
           setUploadStat({ loaded, total, rateMBs });
         }
       );
-      // Bounded length check: metadata only, hard 20s cap, and a
+      // Bounded length check: metadata only, hard 5s cap, and a
       // null result simply means the server measures the video
-      // instead. This step can never hang the journey (the old
-      // frame-sampling version could, on multi-GB files).
+      // instead (it did exactly that on the Dec 7, 2026 re-test).
+      // Duration is cosmetic to registration, so this step is kept
+      // SHORT — it must never gate the transition to processing.
       setStage("preparing");
-      const duration = await readDuration(file, 20000);
+      const duration = await readDuration(file, 5000);
       const upload = await api("/uploads", {
         method: "POST",
         body: {
@@ -148,42 +386,23 @@ export default function UploadPage() {
           sizeBytes: file.size,
         },
       });
-      // No criteria to pick: per the PRD the AI finds the highlights
-      // (starting with goals) and the player involved in each.
-      const { job, reel } = await api("/jobs", {
-        method: "POST",
-        body: { uploadId: upload.id, presets: ["goals"] },
-      });
-      setReelId(reel.id);
-      setStage("processing");
-      // In-app pipeline: the backend advances the job in bounded
-      // steps (splicing → judging → finalizing → rendering). This
-      // page polls advance until the job settles.
-      let jobState = null;
-      // A failed poll never kills the flow: a long job will
-      // inevitably hit a transient burst (e.g. a backend redeploy),
-      // so the page keeps retrying with capped backoff instead of
-      // giving up and orphaning the job.
-      let pollFailures = 0;
-      for (let i = 0; i < 900; i++) {
-        let waitMs = 2000;
-        try {
-          jobState = await api(`/jobs/${job.id}/advance`, { method: "POST", body: {} });
-          pollFailures = 0;
-          setReconnecting(false);
-          setJobInfo(jobState);
-          if (jobState.job.status === "done" || jobState.job.status === "failed") break;
-        } catch {
-          pollFailures += 1;
-          if (pollFailures >= 3) setReconnecting(true);
-          waitMs = Math.min(2000 * 2 ** (pollFailures - 1), 15000);
+      // From here the upload EXISTS server-side. Whatever happens
+      // next, the UI transitions to the processing view — server
+      // state is the truth — and a failure surfaces a retry
+      // affordance there instead of resetting the form behind a
+      // dead "Working…" button.
+      registeredRef.current = upload;
+      try {
+        await startJob(upload.id);
+      } catch (e2) {
+        if (e2.code === "UPGRADE_REQUIRED") {
+          setUpgradeBlock(e2.message);
+          setStage("");
+        } else {
+          setStage("processing");
+          setResumePending(true);
         }
-        await new Promise((r) => setTimeout(r, waitMs));
       }
-      if (jobState?.job.status === "failed") {
-        throw new Error(jobState.job.error || "Processing failed — please try again.");
-      }
-      router.push(`/reels/${reel.id}`);
     } catch (e2) {
       if (e2.code === "UPGRADE_REQUIRED") setUpgradeBlock(e2.message);
       else setErr(e2.message);
@@ -198,10 +417,29 @@ export default function UploadPage() {
   const splicedN = countInScope(proc?.spliced, proc?.capSeconds);
   const judgedN = countInScope(proc?.judged, proc?.capSeconds);
   const totalW = proc?.windowsTotal ?? 0;
+  // The stage headline names the DOMINANT activity: once every
+  // in-scope clip is cut — or judging has checked more windows than
+  // remain uncut — the headline is the checking wording alone, even
+  // if the backend stage still reads "splicing" (one unsettled
+  // window kept it on the combined label at 59 of 60 cut, Dec 7, 2026).
+  const judgingDominant = totalW > 0 && (splicedN >= totalW || judgedN > totalW - splicedN);
   const procPct = totalW
     ? Math.min(100, Math.round(((splicedN + judgedN) / (2 * totalW)) * 100))
     : 0;
   const cappedGame = Boolean(proc?.windowsTotalFull && proc.windowsTotalFull > totalW);
+  const capMinutes = Math.round((proc?.capSeconds || 1800) / 60);
+  // Plays the fast pass found that the strict double-check has
+  // not settled yet — named alongside the highlights count so
+  // "0 highlights found so far" never shows without its reason
+  // while candidates sit in the verification queue.
+  const verifyBacklogN = Math.max(
+    0,
+    (proc?.triageStats?.candidates ?? 0) - (proc?.verifyStats?.windows ?? 0)
+  );
+  const verifyNote =
+    verifyBacklogN > 0
+      ? ` · ${verifyBacklogN} ${verifyBacklogN === 1 ? "play" : "plays"} found — being double-checked`
+      : "";
 
   if (!ready) return <p className="muted" style={{ marginTop: 40 }}>Checking your session…</p>;
   return (
@@ -213,8 +451,9 @@ export default function UploadPage() {
         and builds your game reel and player reels.
       </p>
       <p className="notice">
-        Proof of concept: we analyze the <strong>first 10 minutes</strong> of your game.
-        Upload the full game if you like — your reels are built from those first 10 minutes.
+        We analyze the <strong>first 30 minutes</strong> of your game on the Free plan, and
+        the <strong>full game (up to 3 hours)</strong> on Premium. Upload the full game if
+        you like — your reels are built from the footage your plan covers.
       </p>
       {me && !me.premium && (
         <p className="notice">
@@ -274,17 +513,21 @@ export default function UploadPage() {
           <div style={{ marginTop: 18 }}>
             <div className="progress"><div style={{ width: `${progress}%` }} /></div>
             <p className="muted">
-              Uploading… {progress}%
+              {progress >= 100 ? "Upload sent — confirming with storage…" : `Uploading… ${progress}%`}
               {uploadStat
                 ? ` — ${(uploadStat.loaded / 1048576).toFixed(1)} of ${(uploadStat.total / 1048576).toFixed(1)} MB${
                     uploadStat.rateMBs ? ` · ~${uploadStat.rateMBs.toFixed(1)} MB/s` : ""
                   }`
                 : ""}
             </p>
+            {progress >= 100 && (
+              <p className="muted" style={{ marginTop: 2 }}>
+                All bytes are sent. Storage confirms large games before registration — this
+                can take a minute or two, and the page moves on by itself.
+              </p>
+            )}
             <p className="muted" style={{ marginTop: 2 }}>
-              Your video goes straight to private storage — nothing is processed on your
-              phone or computer. Next: a quick length check, then the AI starts on the
-              first 10 minutes.
+              Next: a quick length check, then the AI starts analyzing your game.
             </p>
           </div>
         )}
@@ -294,43 +537,78 @@ export default function UploadPage() {
               ⏳ Reading your video&rsquo;s length… {prepElapsed}s
             </p>
             <p className="muted" style={{ marginTop: 2 }}>
-              This step is capped at 20 seconds and can never block your reel: if your
+              This step is capped at a few seconds and can never block your reel: if your
               browser can&rsquo;t read the file, the server measures it instead. Next:
               your game is registered and processing starts.
             </p>
           </div>
         )}
-        {stage === "processing" && <p className="muted" style={{ marginTop: 18 }}>🤖 AI is finding your moments… the first 10 minutes of your game take a few minutes to analyze.</p>}
+        {stage === "processing" && <p className="muted" style={{ marginTop: 18 }}>🤖 AI is finding your moments… your game takes a few minutes to analyze.</p>}
         {stage === "processing" && cappedGame && (
           <p className="muted" style={{ marginTop: 6 }}>
-            This game is longer than 10 minutes — proof-of-concept scope covers the first
-            10 minutes ({totalW} clips), and your reels are built from those.
+            This game runs longer than your plan&rsquo;s analysis scope — your reels are
+            built from the first {capMinutes} minutes ({totalW} clips).
           </p>
         )}
-        {stage === "processing" && totalW > 0 && (
+        {stage === "processing" && (
           <div style={{ marginTop: 12 }}>
             <div className="progress"><div style={{ width: `${procPct}%` }} /></div>
           </div>
         )}
-        {stage === "processing" && (jobInfo || reconnecting) && (
+        {stage === "processing" && (
           <p className="muted" style={{ marginTop: 6 }}>
             {reconnecting
               ? "Reconnecting…"
-              : jobInfo.stage === "splicing" && totalW
-              ? judgedN > 0
-                ? `Cutting clips and checking plays… ${splicedN} of ${totalW} clips cut · ${judgedN} checked · ${proc.makes ?? 0} highlights found so far.`
-                : `Splicing the game film into clips… ${splicedN} of ${totalW} clips cut · ${judgedN} checked · ${proc.makes ?? 0} highlights found so far.`
-              : jobInfo.stage === "judging" && totalW
-                ? `Checking every play… ${judgedN} of ${totalW} clips checked · ${proc.makes ?? 0} highlights found so far.`
-                : jobInfo.stage === "finalizing"
-                  ? "Assembling your reels from the confirmed scores…"
-                  : jobInfo.stage === "rendering"
-                    ? "Building your game reel and player reels…"
-                    : "Preparing your game…"}
+              : resumePending
+                ? "Your game is registered — starting processing…"
+                : flowError
+                  ? "Processing stopped — see below."
+                  : jobInfo?.stage === "preparing"
+                    ? `Preparing your game… ${splicedN} of ${totalW} clips found · ${judgedN} checked · ${proc.makes ?? 0} highlights found so far.${verifyNote}`
+                    : (jobInfo?.stage === "splicing" || jobInfo?.stage === "judging") && totalW
+                      ? judgingDominant
+                        ? `Checking every play… ${judgedN} of ${totalW} clips checked · ${proc.makes ?? 0} highlights found so far.${verifyNote}`
+                        : judgedN > 0
+                          ? `Cutting clips and checking plays… ${splicedN} of ${totalW} clips cut · ${judgedN} checked · ${proc.makes ?? 0} highlights found so far.${verifyNote}`
+                          : `Splicing the game film into clips… ${splicedN} of ${totalW} clips cut · ${judgedN} checked · ${proc.makes ?? 0} highlights found so far.${verifyNote}`
+                      : jobInfo?.stage === "finalizing"
+                        ? "Assembling your reels from the confirmed scores…"
+                        : jobInfo?.stage === "rendering"
+                          ? "Building your game reel and player reels…"
+                          : `Preparing your game — cutting it into clips… ${splicedN} clips cut · ${judgedN} checked · ${proc?.makes ?? 0} highlights found so far.${verifyNote}`}
           </p>
         )}
-        {stage === "processing" && etaText(jobInfo) && (
-          <p className="muted" style={{ marginTop: 2 }}>{etaText(jobInfo)}</p>
+        {stage === "processing" && resumePending && (
+          <div className="panel" style={{ marginTop: 14, borderColor: "var(--volt)" }}>
+            <strong>Your video is uploaded and saved.</strong>
+            <p className="muted" style={{ margin: "6px 0 10px" }}>
+              Starting processing hit a snag. Your game is registered — pick up right
+              where you left off, no re-upload needed.
+            </p>
+            <button
+              type="button"
+              className="btn"
+              onClick={async () => {
+                if (!registeredRef.current) return;
+                try {
+                  await startJob(registeredRef.current.id);
+                } catch {
+                  setResumePending(true);
+                }
+              }}
+            >
+              Start processing →
+            </button>
+          </div>
+        )}
+        {stage === "processing" && flowError && (
+          <div className="panel" style={{ marginTop: 14 }}>
+            <p className="error" style={{ marginTop: 0 }}>{flowError}</p>
+            <a className="btn" href="/dashboard">Go to My Reels →</a>
+          </div>
+        )}
+        {stage === "processing" && etaText(jobInfo, verifyPollRef.current) && (
+          <p className="muted" style={{ marginTop: 2 }}>{etaText(jobInfo, verifyPollRef.current)}</p>
         )}
         {stage === "processing" && reelId && jobInfo?.progress?.partialReel && (
           <div className="panel" style={{ marginTop: 14, borderColor: "var(--volt)" }}>
@@ -338,7 +616,7 @@ export default function UploadPage() {
             <p className="muted" style={{ margin: "6px 0 10px" }}>
               {jobInfo.progress.partialReel.makes}{" "}
               {jobInfo.progress.partialReel.makes === 1 ? "moment" : "moments"} found so far — the
-              reel keeps growing as the AI checks the rest of the first 10 minutes.
+              reel keeps growing as the AI checks the rest of your game.
             </p>
             <a className="btn" href={`/reels/${reelId}`} target="_blank" rel="noreferrer">
               Watch highlights so far →
@@ -382,9 +660,31 @@ export default function UploadPage() {
         )}
         {err && <p className="error">{err}</p>}
         <button className="btn" style={{ marginTop: 20, width: "100%" }} disabled={Boolean(stage)}>
-          {stage ? "Working…" : "Upload & build my reel"}
+          {stage === "uploading"
+            ? `Uploading… ${progress}%`
+            : stage === "preparing"
+              ? "Registering your game…"
+              : stage === "processing"
+                ? totalW
+                  ? `Processing… ${splicedN} of ${totalW} clips cut · ${judgedN} checked`
+                  : "Processing your game…"
+                : "Upload & build my reel"}
         </button>
       </form>
+      {otherJob && !stage && (
+        <p className="muted" style={{ marginTop: 14 }}>
+          You have a game still processing —{" "}
+          <a
+            href="#"
+            onClick={(e) => {
+              e.preventDefault();
+              resumeOther();
+            }}
+          >
+            resume it →
+          </a>
+        </p>
+      )}
     </div>
   );
 }

@@ -93,9 +93,50 @@ function RecipientInput({ rec, onSubmit, submitLabel }) {
   );
 }
 
+// What a finished share actually did, in one factual sentence —
+// driven by the delivery outcome the backend recorded on the share
+// row, never by assumption.
+function deliverySentence(out, itemNoun) {
+  const recips = (out.recipients || []).join(", ");
+  switch (out.emailDelivery) {
+    case "sent":
+      return `✓ Sent — this ${itemNoun} was emailed to ${recips} with a private link.`;
+    case "partial": {
+      const sent = (out.delivery || []).filter((d) => d.status === "sent").map((d) => d.email);
+      const failed = (out.delivery || []).filter((d) => d.status !== "sent").map((d) => d.email);
+      return `✓ Sent to ${sent.join(", ")} — but the email to ${failed.join(", ")} couldn't be sent. The share is recorded; try again or check the address.`;
+    }
+    case "failed":
+      return `The share is recorded for ${recips}, but the email couldn't be sent. Your recipients are saved on this ${itemNoun}.`;
+    default:
+      return `✓ Recorded — this ${itemNoun} is shared with ${recips}. Email delivery isn't configured, so no email was sent.`;
+  }
+}
+
+// One line per past share in the history list: what went to whom,
+// and what delivery actually did.
+function shareStatusText(s) {
+  const recips = (s.recipients || []).join(", ");
+  switch (s.delivery_status) {
+    case "sent":
+      return `Sent to ${recips}`;
+    case "partial": {
+      const sent = (s.delivery || []).filter((d) => d.status === "sent").map((d) => d.email);
+      const failed = (s.delivery || []).filter((d) => d.status !== "sent").map((d) => d.email);
+      return `Sent to ${sent.join(", ")}${failed.length ? ` · couldn't send to ${failed.join(", ")}` : ""}`;
+    }
+    case "failed":
+      return `Email failed — recorded only (${recips})`;
+    case "not_configured":
+      return `Recorded only — no email sent (${recips})`;
+    default:
+      return `Recorded — shared with ${recips}`;
+  }
+}
+
 // Inline share form for ONE clip, opened from its moment row. Same
-// honest behavior as reel sharing: recipients are recorded, no link
-// is created, no email is sent (delivery isn't connected yet).
+// behavior as reel sharing: each named recipient is emailed a
+// private link that plays just this clip.
 function ClipShareForm({ segment, reelId, premium, onShared }) {
   const rec = useRecipients();
   const [result, setResult] = useState(null);
@@ -103,11 +144,11 @@ function ClipShareForm({ segment, reelId, premium, onShared }) {
     const list = rec.list();
     if (!list) return;
     try {
-      await api(`/segments/${segment.id}/share`, {
+      const out = await api(`/segments/${segment.id}/share`, {
         method: "POST",
         body: { recipients: list, reelId },
       });
-      setResult({ recipients: list });
+      setResult(out);
       rec.reset();
       onShared?.();
     } catch (e) {
@@ -123,17 +164,13 @@ function ClipShareForm({ segment, reelId, premium, onShared }) {
         {premium
           ? "Send just this moment to the people you name."
           : "Free plan: share with up to 3 people."}{" "}
-        Sharing records the people you name — nothing is posted publicly and no
-        public link is created. Delivery by email isn&rsquo;t connected yet, so
-        no email has been sent.
+        Each person gets an email with a private link that plays just this
+        clip — nothing is posted publicly.
       </p>
       <RecipientInput rec={rec} onSubmit={share} submitLabel="Share clip" />
       {result && (
         <div className="notice" style={{ marginTop: 12 }}>
-          <p style={{ margin: 0 }}>
-            ✓ Recorded — this clip is shared with {result.recipients.join(", ")}.
-            No email has been sent; your recipients are saved on this clip.
-          </p>
+          <p style={{ margin: 0 }}>{deliverySentence(result, "clip")}</p>
         </div>
       )}
     </div>
@@ -309,13 +346,22 @@ export default function ReelPage() {
     if (!list) return;
     setShareResult(null);
     try {
-      await api(`/reels/${id}/share`, { method: "POST", body: { recipients: list } });
-      setShareResult({ recipients: list });
+      const out = await api(`/reels/${id}/share`, { method: "POST", body: { recipients: list } });
+      setShareResult(out);
       rec.reset();
       loadShares();
       load();
     } catch (e) {
       rec.setErr(e.message);
+    }
+  };
+
+  const revokeShare = async (shareId) => {
+    try {
+      await api(`/shares/${shareId}`, { method: "DELETE" });
+      loadShares();
+    } catch (e) {
+      setErr(e.message);
     }
   };
 
@@ -394,25 +440,43 @@ export default function ReelPage() {
           {me && !me.premium
             ? `Free plan: share this game reel with up to ${me.limits.maxShareRecipients} people.`
             : "Send this reel to your team — families, players, coaches."}{" "}
-          Sharing records the people you name — nothing is posted publicly and no
-          public link is created. Delivery by email isn&rsquo;t connected yet, so
-          your recipients are recorded and no email has been sent.
+          Each person gets an email with a private link that plays just this
+          reel — nothing is posted publicly, and the link works only while
+          this share exists.
         </p>
         <RecipientInput rec={rec} onSubmit={shareByEmail} submitLabel="Share reel" />
         {shareResult && (
           <div className="notice" style={{ marginTop: 14 }}>
-            <p style={{ margin: 0 }}>
-              ✓ Recorded — this reel is shared with {shareResult.recipients.join(", ")}.
-              Delivery by email isn&rsquo;t connected yet, so no email has been sent;
-              your recipients are saved on this reel.
-            </p>
+            <p style={{ margin: 0 }}>{deliverySentence(shareResult, "reel")}</p>
           </div>
         )}
         {shares.length > 0 && (
-          <p className="muted" style={{ fontSize: 13, marginTop: 14 }}>
-            Previously shared with:{" "}
-            {[...new Set(shares.flatMap((s) => s.recipients))].join(", ")}
-          </p>
+          <div style={{ marginTop: 16 }}>
+            <strong style={{ fontSize: 13, textTransform: "uppercase", letterSpacing: "0.03em" }}>
+              Share history
+            </strong>
+            {shares.map((s) => {
+              const seg = s.segment_id ? segments.find((x) => x.id === s.segment_id) : null;
+              return (
+                <div key={s.id} className="seg" style={{ marginTop: 8 }}>
+                  <span style={{ fontSize: 14 }}>
+                    <strong>{s.segment_id ? `Clip${seg ? ` · ${seg.label}` : ""}` : "Reel"}</strong>{" "}
+                    <span className="muted">
+                      {shareStatusText(s)} · {new Date(s.created_at).toLocaleDateString()}
+                    </span>
+                  </span>
+                  <button
+                    className="btn small ghost"
+                    type="button"
+                    title="Revoke this share — its emailed link stops working"
+                    onClick={() => revokeShare(s.id)}
+                  >
+                    Revoke
+                  </button>
+                </div>
+              );
+            })}
+          </div>
         )}
       </div>
     </div>
