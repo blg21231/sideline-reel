@@ -5,12 +5,12 @@ automatically. A coach uploads a game; the AI watches it, finds the scoring
 plays, and cuts a game reel plus a reel for every player. The coach shares
 reels with families by email — no scrubbing through hours of footage.
 
-This repository is the web frontend. The API, processing pipeline, and
-background worker live in the companion backend repository
-(`sideline-reel-backend`).
+This repository is the web frontend. The API lives in the companion
+backend repository (`sideline-reel-backend`) and the background
+processing worker in its own repository (`sideline-reel-processor`).
 
-- **Live app:** https://sideline-reel-one.vercel.app
-- **Backend API:** https://sideline-reel-backend.vercel.app
+- **Live app:** https://sideline-frontend-y7rlydmpfa-uc.a.run.app
+- **Backend API:** https://sideline-backend-y7rlydmpfa-uc.a.run.app
 
 ## Features
 
@@ -40,7 +40,7 @@ background worker live in the companion backend repository
 |---|---|
 | Framework | Next.js 15 (App Router) + React 19 |
 | Auth & data client | Supabase (`@supabase/supabase-js`, `@supabase/ssr`) |
-| Hosting | Vercel (project `sideline-reel`) |
+| Hosting | Google Cloud Run (project `sideline-reel-worker`, us-central1) |
 | API | SidelineReel backend (separate repo) over REST with the user's Supabase JWT |
 
 ## How it fits together
@@ -48,7 +48,7 @@ background worker live in the companion backend repository
 ```
 Browser ──► this app (Next.js) ──► Backend REST API ──► Supabase (Postgres + Storage)
                 │                        │
-                └── Supabase Auth ◄──────┘        └──► Processing worker (Cloud Run Jobs)
+                └── Supabase Auth ◄──────┘        └──► Processing worker (Cloud Run Jobs, `sideline-reel-processor` repo)
 ```
 
 The browser never holds a service-role key. Uploads go directly to
@@ -80,8 +80,8 @@ production API).
 
 ## Environment variables
 
-Names only — values live in the Vercel project settings (and locally in
-`.env.local`, which is git-ignored). See `.env.example`.
+Names only — values live in the Cloud Run service configuration (and
+locally in `.env.local`, which is git-ignored). See `.env.example`.
 
 | Variable | Purpose |
 |---|---|
@@ -100,11 +100,6 @@ Names only — values live in the Vercel project settings (and locally in
 
 ## Deployment
 
-Deployed to Vercel production from this directory:
-
-```bash
-~/.npm-global/bin/vercel deploy --prod --scope bruceligao-1227s-projects
-```
-
-A `Dockerfile` + `cloudbuild.yaml` are also present for the Cloud Run
-hosting path.
+Deployed to Google Cloud Run: the `Dockerfile` in this repo is built by
+Cloud Build (`cloudbuild.yaml`) and the resulting image is rolled out
+to the `sideline-frontend` Cloud Run service (us-central1).
