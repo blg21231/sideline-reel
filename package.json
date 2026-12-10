@@ -1,1 +1,1 @@
-{"dependencies":{"@supabase/ssr":"^0.12.7","@supabase/supabase-js":"^2.57.4","next":"15.5.29","react":"19.1.0","react-dom":"19.1.0"},"name":"sideline-reel","private":true,"scripts":{"build":"next build","dev":"next dev","start":"next start"},"version":"1.0.0"}
+{"dependencies":{"@supabase/ssr":"^0.12.7","@supabase/supabase-js":"^2.57.4","hls.js":"^1.7.5","next":"15.5.29","react":"19.1.0","react-dom":"19.1.0"},"name":"sideline-reel","private":true,"scripts":{"build":"next build","dev":"next dev","start":"next start"},"version":"1.0.0"}

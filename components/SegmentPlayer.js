@@ -142,7 +142,24 @@ export default function SegmentPlayer({ src, segments, playRequest, showTimeline
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  if (!segments.length) return <p className="muted">No clips in this reel yet.</p>;
+  if (!segments.length) {
+    // No moments in this reel — but when a playable src exists, the
+    // film itself must stay watchable: for a game reel with no
+    // rendered compilation, src IS the source game film. Render a
+    // plain full-length player (native controls, no timeline or
+    // clip sequencing) instead of discarding a good video.
+    if (!src) return <p className="muted">No clips in this reel yet.</p>;
+    return (
+      <div>
+        <div className="playerShell">
+          <video ref={videoRef} controls className="player" playsInline preload="metadata" />
+          {!ready && (
+            <div className="playerLoading" aria-hidden="true">▶</div>
+          )}
+        </div>
+      </div>
+    );
+  }
   const total = duration || Math.max(...segments.map((s) => pEnd(s)), 1);
   return (
     <div>

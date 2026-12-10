@@ -2,12 +2,17 @@
 # NEXT_PUBLIC_* are inlined at build time; pass them as substitutions:
 #   gcloud builds submit --config=cloudbuild.yaml \
 #     --substitutions=_SUPABASE_URL=...,_SUPABASE_ANON_KEY=...,_BACKEND_URL=...
+# _IMAGE_TAG defaults to "latest" (prod). For UAT builds pass
+# _IMAGE_TAG=uat plus the UAT _BACKEND_URL so the prod image tag and
+# the prod service are never touched by a UAT build.
+substitutions:
+  _IMAGE_TAG: latest
 steps:
   - name: gcr.io/cloud-builders/docker
     args:
       - build
       - -t
-      - us-central1-docker.pkg.dev/sideline-reel-worker/apps/sideline-frontend:latest
+      - us-central1-docker.pkg.dev/sideline-reel-worker/apps/sideline-frontend:$_IMAGE_TAG
       - --build-arg
       - NEXT_PUBLIC_SUPABASE_URL=$_SUPABASE_URL
       - --build-arg
@@ -16,4 +21,4 @@ steps:
       - NEXT_PUBLIC_BACKEND_URL=$_BACKEND_URL
       - .
 images:
-  - us-central1-docker.pkg.dev/sideline-reel-worker/apps/sideline-frontend:latest
+  - us-central1-docker.pkg.dev/sideline-reel-worker/apps/sideline-frontend:$_IMAGE_TAG

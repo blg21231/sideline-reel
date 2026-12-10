@@ -48,6 +48,8 @@ export default function DashboardPage() {
   const [query, setQuery] = useState("");
   const [playerSort, setPlayerSort] = useState("number");
   const [selectedPlayer, setSelectedPlayer] = useState(null);
+  const [generatingId, setGeneratingId] = useState(null);
+  const [genErr, setGenErr] = useState("");
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => {
@@ -63,16 +65,41 @@ export default function DashboardPage() {
     api("/me").then(setMe).catch(() => {});
   };
 
-  // Poll while any job is still queued/processing.
+  // Poll while any job is still queued/processing, and while a
+  // finished livestream's recording is still uploading (a pending
+  // placeholder entry) — so the placeholder is replaced by the real
+  // library entry on its own when the upload lands.
   useEffect(() => {
-    if (!jobs.some((j) => j.status === "queued" || j.status === "processing")) return;
+    const jobActive = jobs.some((j) => j.status === "queued" || j.status === "processing");
+    const uploadPending = (reels || []).some((r) => r.pending_upload);
+    if (!jobActive && !uploadPending) return;
     const h = setInterval(load, 2500);
     return () => clearInterval(h);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [jobs]);
+  }, [jobs, reels]);
 
   const jobFor = (reel) => jobs.find((j) => j.id === reel.job_id);
   const q = query.trim().toLowerCase();
+
+  // Generate highlights for a saved recording that has no job yet
+  // (a finished livestream): the same POST /jobs the upload flow
+  // uses. The reload picks up the real reel + queued job, and the
+  // poll-while-active effect above takes it from there.
+  const generateFor = async (g) => {
+    setGenErr("");
+    setGeneratingId(g.upload.id);
+    try {
+      await api("/jobs", {
+        method: "POST",
+        body: { uploadId: g.upload.id, presets: ["goals"] },
+      });
+      load();
+    } catch (e) {
+      setGenErr(e.message);
+    } finally {
+      setGeneratingId(null);
+    }
+  };
 
   // ---- Games: one entity per upload ----
   const games = useMemo(() => {
@@ -99,6 +126,10 @@ export default function DashboardPage() {
         moments: gameReel?.moment_count ?? playerReels.reduce((a, r) => a + (r.moment_count ?? 0), 0),
         playerCount: players.length,
         job: gameReel ? jobFor(gameReel) : null,
+        // A finished livestream whose recording is still uploading:
+        // the entry is a placeholder (no upload/reel exists yet) and
+        // renders as a status card, not a playable game.
+        pending: Boolean(gameReel?.pending_upload),
       };
     });
     out.sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
@@ -185,6 +216,7 @@ export default function DashboardPage() {
         </div>
       )}
       {err && <p className="error">{err}</p>}
+      {genErr && <p className="error">{genErr}</p>}
       {!reels && !err && <p className="muted">Loading your reels…</p>}
       {reels && reels.length === 0 && (
         <div className="panel" style={{ marginTop: 20, textAlign: "center", padding: 38 }}>
@@ -239,24 +271,40 @@ export default function DashboardPage() {
               {visibleGames.length === 0 && <p className="muted" style={{ marginTop: 18 }}>No games match that search.</p>}
               <div className="grid">
                 {visibleGames.map((g) => (
-                  <div key={g.gameReel.id} className="card hoverable">
+                  <div key={g.gameReel.id} className={g.pending ? "card" : "card hoverable"}>
                     <div className="posterwrap">
                       {/* eslint-disable-next-line @next/next/no-img-element */}
                       <img src={g.poster || "/hero.jpg"} alt="" className="poster" />
-                      <span className="playbadge" aria-hidden="true">▶</span>
+                      {g.pending ? (
+                        <span className="lockbadge" aria-hidden="true">⏳ Uploading</span>
+                      ) : (
+                        <span className="playbadge" aria-hidden="true">▶</span>
+                      )}
                     </div>
                     <div className="cardBody">
                       <strong>{g.title}</strong>
                       <span className="muted">
                         {[g.upload?.team_name, fmtDate(g.date)].filter(Boolean).join(" · ")}
                       </span>
-                      <span className="muted">
-                        {g.moments} {g.moments === 1 ? "moment" : "moments"} · {g.playerCount}{" "}
-                        {g.playerCount === 1 ? "player" : "players"}
-                      </span>
+                      {g.pending ? (
+                        <span className="muted">
+                          Uploading recording — it will be ready to view soon.
+                        </span>
+                      ) : (
+                        <span className="muted">
+                          {g.moments} {g.moments === 1 ? "moment" : "moments"} · {g.playerCount}{" "}
+                          {g.playerCount === 1 ? "player" : "players"}
+                        </span>
+                      )}
                       <span className="row" style={{ gap: 7, marginTop: 4 }}>
                         <span className="badge">Game reel</span>
                         <span className="badge">Private — yours only</span>
+                        {g.pending && (
+                          <span className="badge warn">Uploading recording…</span>
+                        )}
+                        {!g.pending && g.gameReel.job_id == null && (
+                          <span className="badge warn">Highlights not generated</span>
+                        )}
                         {g.job && g.job.status !== "done" && (
                           <span className="badge warn">{jobBadgeLabel(g.job)}</span>
                         )}
@@ -268,9 +316,21 @@ export default function DashboardPage() {
                         )}
                         {g.job?.engine === "fallback" && <span className="badge warn">demo detector</span>}
                       </span>
-                      <span className="row" style={{ marginTop: 8 }}>
+                      {!g.pending && (
+                      <span className="row" style={{ marginTop: 8, gap: 14, alignItems: "center" }}>
                         <Link href={`/reels/${g.gameReel.id}`}>Open game →</Link>
+                        {g.gameReel.job_id == null && (
+                          <button
+                            type="button"
+                            className="btn small"
+                            disabled={generatingId === g.upload.id}
+                            onClick={() => generateFor(g)}
+                          >
+                            {generatingId === g.upload.id ? "Starting…" : "Generate highlights"}
+                          </button>
+                        )}
                       </span>
+                      )}
                     </div>
                   </div>
                 ))}

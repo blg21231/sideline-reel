@@ -264,6 +264,8 @@ export default function ReelPage() {
   const [shareSegId, setShareSegId] = useState(null);
   const rec = useRecipients();
   const [shareResult, setShareResult] = useState(null);
+  const [generating, setGenerating] = useState(false);
+  const [genErr, setGenErr] = useState("");
 
   const load = () =>
     api(`/reels/${id}`)
@@ -281,6 +283,17 @@ export default function ReelPage() {
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, router]);
+
+  // While a job for this reel is queued/processing, keep the page
+  // fresh so the moments and the rendered reel land on their own
+  // (same poll-while-active pattern as the dashboard).
+  const jobStatus = data?.jobStatus ?? null;
+  useEffect(() => {
+    if (!jobStatus || jobStatus === "done" || jobStatus === "failed") return;
+    const h = setInterval(load, 5000);
+    return () => clearInterval(h);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jobStatus]);
 
   if (err) return <p className="error">{err}</p>;
   if (!data) return <p className="muted">Loading reel…</p>;
@@ -340,6 +353,31 @@ export default function ReelPage() {
   const sharedClipIds = new Set(shares.filter((s) => s.segment_id).map((s) => s.segment_id));
   const isPlayerReel = reel.kind === "player";
   const idn = playerIdentity(reel);
+  // No job attached to this reel: a saved recording (a finished
+  // livestream) whose highlights were never requested. Processing
+  // is on demand for these — the Generate highlights button below
+  // is the only thing that starts it.
+  const noJob = !reel.job_id;
+
+  // Start highlight processing for a jobless recording, through
+  // the exact mechanism the upload flow uses (POST /jobs with the
+  // goals preset), then move to the real reel page the job
+  // creation returns — from there the queued/processing state is
+  // the standard jobStatus/partial plumbing.
+  const generateHighlights = async () => {
+    setGenErr("");
+    setGenerating(true);
+    try {
+      const out = await api("/jobs", {
+        method: "POST",
+        body: { uploadId: upload.id, presets: ["goals"] },
+      });
+      router.push(`/reels/${out.reel.id}`);
+    } catch (e) {
+      setGenErr(e.message);
+      setGenerating(false);
+    }
+  };
 
   const shareByEmail = async () => {
     const list = rec.list();
@@ -373,7 +411,17 @@ export default function ReelPage() {
       </p>
       <div className="row" style={{ marginBottom: 14 }}>
         <h1 style={{ fontSize: 36, margin: 0 }}>{derivedReelTitle(reel, upload)}</h1>
-        {shares.length ? <span className="badge live">● Shared</span> : <span className="badge">Not shared yet</span>}
+        {noJob ? (
+          // Same status badge, same position as the library card:
+          // the lifecycle state lives in the header badge row. No
+          // share state is shown — there is no reel to share yet
+          // (the share panel below is hidden for the same reason).
+          <span className="badge warn">Highlights not generated</span>
+        ) : shares.length ? (
+          <span className="badge live">● Shared</span>
+        ) : (
+          <span className="badge">Not shared yet</span>
+        )}
         {data.partial && (
           <span className="badge warn">
             ⏳ Highlights so far — {data.partial.makes} {data.partial.makes === 1 ? "moment" : "moments"} · still processing
@@ -391,7 +439,30 @@ export default function ReelPage() {
         playRequest={playRequest}
       />
       <h2 style={{ marginTop: 34, fontSize: 26 }}>Moments in this reel</h2>
-      <p className="muted">The AI found these moments in your game film. Preview any moment on its own, or share a single clip.</p>
+      {noJob ? (
+        <p className="muted">This recording is saved in your library — highlights haven&rsquo;t been generated yet, and they won&rsquo;t start on their own. The full film is above.</p>
+      ) : included.length === 0 && data.jobStatus === "done" ? (
+        <p className="muted">Processing finished — the AI didn&rsquo;t find highlight moments in this footage. The full film is above.</p>
+      ) : included.length === 0 && data.jobStatus && data.jobStatus !== "done" ? (
+        <p className="muted">Still processing — moments will appear here as the AI finds them. The film so far is above.</p>
+      ) : (
+        <p className="muted">The AI found these moments in your game film. Preview any moment on its own, or share a single clip.</p>
+      )}
+      {noJob && (
+        <div className="panel" style={{ marginTop: 16 }}>
+          <h3 style={{ textTransform: "uppercase", letterSpacing: "0.03em", marginTop: 0 }}>
+            Generate highlights
+          </h3>
+          <p className="muted" style={{ marginTop: 0 }}>
+            Run the AI over this recording to find the moments worth keeping and
+            build the highlight reel. Nothing is processed until you ask.
+          </p>
+          <button className="btn" onClick={generateHighlights} disabled={generating}>
+            {generating ? "Starting…" : "Generate highlights"}
+          </button>
+          {genErr && <p className="error" style={{ marginBottom: 0 }}>{genErr}</p>}
+        </div>
+      )}
       {segments.map((s) => (
         <div key={s.id}>
           <div className={`seg${s.included ? "" : " off"}`}>
@@ -432,6 +503,7 @@ export default function ReelPage() {
       {!isPlayerReel && data.playerReels && data.playerReels.length > 0 && (
         <Roster playerReels={data.playerReels} premium={Boolean(me?.premium)} />
       )}
+      {!noJob && (
       <div className="panel" style={{ marginTop: 30 }}>
         <h3 style={{ textTransform: "uppercase", letterSpacing: "0.03em", marginTop: 0 }}>
           Share by email
@@ -479,6 +551,7 @@ export default function ReelPage() {
           </div>
         )}
       </div>
+      )}
     </div>
   );
 }

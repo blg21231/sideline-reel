@@ -30,6 +30,7 @@ export default function Nav() {
         {user ? (
           <>
             <Link href="/dashboard">My reels</Link>
+            <Link href="/live" className="btn small">● Go Live</Link>
             <Link href="/upload" className="btn small">+ Upload game</Link>
             <span className="userchip">{user.email}</span>
             <button className="btn small ghost" onClick={signOut}>Sign out</button>
